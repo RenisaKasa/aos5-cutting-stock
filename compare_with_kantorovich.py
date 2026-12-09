@@ -29,6 +29,7 @@ Output:
 
 import csv
 import os
+from collections import defaultdict
 
 
 RESULTS_FOLDER = "results"
@@ -38,6 +39,23 @@ OUTPUT_FILE = os.path.join(RESULTS_FOLDER, "comparison.csv")
 
 TIME_LIMIT_SEC = 600
 GAP_TOLERANCE_PCT = 1e-6
+
+
+def optional_float(value):
+    """Parse an optional CSV number, treating an empty cell as unavailable."""
+    if value is None or value == "":
+        return None
+    return float(value)
+
+
+def csv_bool(value):
+    return str(value).strip().lower() in ("1", "true", "yes")
+
+
+def format_optional(value, precision=2):
+    if value is None:
+        return "-"
+    return ("%%.%df" % precision) % value
 
 
 def read_csv_by_instance(path):
@@ -75,8 +93,8 @@ def main():
               "better_integer_solution"]
     output_rows = []
 
-    largest_n_kant = 0
-    largest_n_cg = 0
+    kant_proven_by_n = defaultdict(list)
+    cg_proven_by_n = defaultdict(list)
     cg_proven_optimal = 0
     kantorovich_better = []
 
@@ -94,13 +112,13 @@ def main():
         cg_lp = float(cg["lp_value"])
         cg_ip = int(cg["ip_rolls"])
         cg_time = float(cg["total_time_sec"])
-        kant_lp = float(kant["lp_relaxation"])
-        kant_bound = float(kant["best_bound"])
-        kant_gap = float(kant["gap_pct"])
+        kant_lp = optional_float(kant.get("lp_relaxation"))
+        kant_bound = optional_float(kant.get("best_bound"))
+        kant_gap = optional_float(kant.get("gap_pct"))
         kant_time = float(kant["runtime_sec"])
 
         # Kantorovich may have no integer solution at all if it timed out early
-        if kant["best_solution"] == "":
+        if kant.get("best_solution", "") == "":
             kant_best = None
         else:
             kant_best = int(round(float(kant["best_solution"])))
@@ -116,28 +134,51 @@ def main():
             better = "equal"
 
         # "Solved" = proven optimal within the time limit
-        if kant_gap <= GAP_TOLERANCE_PCT and kant_time < TIME_LIMIT_SEC:
-            if n > largest_n_kant:
-                largest_n_kant = n
-        if cg_time < TIME_LIMIT_SEC:
-            if n > largest_n_cg:
-                largest_n_cg = n
         # The CG integer solution is proven optimal when it reaches ceil(LP)
-        if cg_ip == int(cg["lp_ceiling"]):
+        cg_is_proven = (
+            cg_ip == int(cg["lp_ceiling"]) and cg_time < TIME_LIMIT_SEC
+        )
+        cg_proven_by_n[n].append(cg_is_proven)
+        if cg_is_proven:
             cg_proven_optimal = cg_proven_optimal + 1
+
+        if "status" in kant:
+            kant_is_proven = (
+                kant["status"] == "optimal"
+                and not csv_bool(kant.get("timed_out", ""))
+            )
+        else:
+            kant_is_proven = (
+                kant_gap is not None
+                and kant_gap <= GAP_TOLERANCE_PCT
+                and kant_time < TIME_LIMIT_SEC
+            )
+        kant_proven_by_n[n].append(kant_is_proven)
 
         if kant_best is None:
             kant_best_text = "-"
         else:
             kant_best_text = str(kant_best)
 
-        print("%-12s %3d | %8.2f %8.2f | %6d %9s %9.2f %7.2f | %9.2f %8.2f | %s"
-              % (name, n, kant_lp, cg_lp, cg_ip, kant_best_text, kant_bound,
-                 kant_gap, kant_time, cg_time, better))
+        print("%-12s %3d | %8s %8.2f | %6d %9s %9s %7s | %9.2f %8.2f | %s"
+              % (name, n, format_optional(kant_lp), cg_lp, cg_ip,
+                 kant_best_text, format_optional(kant_bound),
+                 format_optional(kant_gap), kant_time, cg_time, better))
 
         output_rows.append([name, n, kant_lp, cg_lp, cg_ip,
-                            kant_best_text, kant_bound, kant_gap,
+                            kant_best_text,
+                            "" if kant_bound is None else kant_bound,
+                            "" if kant_gap is None else kant_gap,
                             kant_time, cg_time, better])
+
+    largest_n_kant = max(
+        (n for n, results in kant_proven_by_n.items() if all(results)),
+        default=0,
+    )
+    largest_n_cg = max(
+        (n for n, results in cg_proven_by_n.items() if all(results)),
+        default=0,
+    )
 
     with open(OUTPUT_FILE, "w", newline="") as file:
         writer = csv.writer(file)
